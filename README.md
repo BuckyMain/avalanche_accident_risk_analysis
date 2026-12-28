@@ -6,6 +6,35 @@ ZHAW Data Analytics final project: link **SLF avalanche bulletins**, **IMIS snow
 
 > How does the probability of an avalanche accident differ between forecasted danger levels, regions and weekends vs. weekdays, and do measured snow and weather data improve the prediction of accident days beyond the official avalanche bulletin?
 
+## Setup
+
+Requires Python 3.12 (`.python-version`). With [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/Scripts/python.exe -r requirements.txt   # Windows
+# uv pip install --python .venv/bin/python -r requirements.txt         # macOS / Linux
+```
+
+Or with plain `venv` + `pip`:
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate           # Windows  (source .venv/bin/activate on macOS / Linux)
+pip install -r requirements.txt
+```
+
+### Run the pipeline
+
+```bash
+python scripts/run_pipeline.py            # download -> integrate -> SQLite
+python scripts/run_pipeline.py --help     # all options (--skip-download, --no-weather, --db)
+```
+
+Raw downloads are cached under `data/raw/`, integrated tables are written to
+`data/processed/` (Parquet + `avalanche.sqlite`) together with
+`integration_log.json`, which documents records lost or gained at each join.
+
 ## Data sources (collected by the group)
 
 The data collection modules are located in `src/collect/`.
