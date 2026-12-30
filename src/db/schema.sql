@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS region_day (
     ta_mean              DOUBLE PRECISION,
     vw_max               DOUBLE PRECISION,
     n_stations           INTEGER,
+    station_source       TEXT,
+    station_dist_km      DOUBLE PRECISION,
     t_max                DOUBLE PRECISION,
     t_min                DOUBLE PRECISION,
     precip               DOUBLE PRECISION,

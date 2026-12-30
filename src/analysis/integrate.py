@@ -126,6 +126,89 @@ def elevation_in_critical(
     return int(lo <= float(elev) <= hi)
 
 
+def fill_from_nearest_station(
+    fact: pd.DataFrame,
+    station_day: pd.DataFrame,
+    stations: gpd.GeoDataFrame,
+    regions: gpd.GeoDataFrame,
+) -> pd.DataFrame:
+    """Fill region-days without snow depth from the nearest IMIS station.
+
+    The nearest station is chosen per day among all stations that reported
+    a snow depth on that day. This skips stations without snow data (e.g.
+    wind stations) and bridges outages with the next closest station.
+
+    Distances are measured in EPSG:2056 from the region centroid. Unlike
+    the polygon edge, it stands for the region as a whole: a station just
+    across the border of a large region would otherwise count as 0 km away.
+    Elevation differences are not considered.
+
+    Only missing values are filled. ``n_stations`` keeps counting stations
+    inside the region, so it stays empty for regions without their own.
+
+    Adds two columns:
+        station_source: 'inside', 'nearest' or missing (no snow depth).
+        station_dist_km: Distance to the station used, only for 'nearest'.
+    """
+
+    fact = fact.copy()
+    missing = fact["hs_mean"].isna()
+
+    # Only station-days with a measured snow depth are valid candidates.
+    snow = station_day.loc[
+        station_day["hs"].notna(), ["station_code", "date", "hs", "hn_1d", "hn_3d"]
+    ]
+
+    # Calculate all centroid-to-station distances for the affected regions.
+    centroids = regions.loc[
+        regions["region_id"].isin(fact.loc[missing, "region_id"]),
+        ["region_id", "geometry"],
+    ].to_crs(2056)
+    centroids["geometry"] = centroids.geometry.centroid
+    candidates = stations.loc[
+        stations["station_code"].isin(snow["station_code"]),
+        ["station_code", "geometry"],
+    ].to_crs(2056)
+    pairs = centroids.merge(candidates, how="cross", suffixes=("", "_station"))
+    pairs["station_dist_km"] = (
+        gpd.GeoSeries(pairs["geometry"], crs=2056).distance(
+            gpd.GeoSeries(pairs["geometry_station"], crs=2056)
+        )
+        / 1000
+    )
+    pairs = pd.DataFrame(pairs[["region_id", "station_code", "station_dist_km"]])
+
+    # Keep the closest reporting station for each affected region-day.
+    # The station code breaks ties to keep the result reproducible.
+    nearest = (
+        fact.loc[missing, ["date", "region_id"]]
+        .merge(pairs, on="region_id")
+        .merge(snow, on=["station_code", "date"])
+        .sort_values(["station_dist_km", "station_code"])
+        .drop_duplicates(["date", "region_id"])
+    )
+    fill = fact[["date", "region_id"]].merge(
+        nearest, on=["date", "region_id"], how="left"
+    )
+    fill.index = fact.index
+
+    for target, source in [
+        ("hs_mean", "hs"),
+        ("hn_1d_mean", "hn_1d"),
+        ("hn_3d_mean", "hn_3d"),
+    ]:
+        fact.loc[missing, target] = fact.loc[missing, target].fillna(fill[source])
+
+    origin = pd.Series("inside", index=fact.index, dtype=object)
+    origin[missing] = None
+    origin[missing & fill["hs"].notna()] = "nearest"
+
+    position = fact.columns.get_loc("n_stations") + 1
+    fact.insert(position, "station_source", origin)
+    fact.insert(position + 1, "station_dist_km", fill["station_dist_km"])
+    return fact
+
+
 def build_integrated_tables(
     start: str = BULLETIN_START,
     end: str = STUDY_END,
@@ -395,6 +478,10 @@ def build_integrated_tables(
 
     # Integrate historical weather features where available.
     fact = fact.merge(region_meteo, on=["date", "region_id"], how="left")
+
+    # Use the nearest station where a region has no snow depth of its own.
+    fact = fill_from_nearest_station(fact, station_day, st_joined, regions)
+
     if not weather.empty:
         wcols = [
             c
@@ -488,11 +575,30 @@ def build_integrated_tables(
     )
 
     # Calculate the proportion of region-day observations without
-    # corresponding aggregated IMIS station measurements.
+    # aggregated measurements from an IMIS station inside the region.
     log["regions_without_station_share"] = (
         float(fact["n_stations"].isna().mean())
         if len(fact)
         else None
+    )
+
+    # Share of region-days filled from the nearest station, and share
+    # still without snow depth after this fallback.
+    log["nearest_station_share"] = (
+        float((fact["station_source"] == "nearest").mean())
+        if len(fact)
+        else None
+    )
+    log["region_days_without_snow_share"] = (
+        float(fact["hs_mean"].isna().mean())
+        if len(fact)
+        else None
+    )
+
+    # Count matched accidents on days without a bulletin. They have no
+    # row in the fact table and are missing from n_accidents.
+    log["accidents_without_bulletin_day"] = int(
+        len(accidents_tbl) - fact["n_accidents"].sum()
     )
 
     # ------------------------------------------------------------------
