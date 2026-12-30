@@ -96,7 +96,8 @@ def elevation_in_critical(
     Returns:
         1: The accident elevation is within the critical range.
         0: The accident elevation is outside the critical range.
-        None: The required elevation information is missing.
+        None: The required elevation information is missing or the lower
+            boundary lies above the upper boundary.
     """
 
     # An accident without elevation information cannot be evaluated.
@@ -104,26 +105,127 @@ def elevation_in_critical(
         return None
 
     # Return an unknown result if neither boundary is specified.
-    if elev_min is None and elev_max is None:
+    if pd.isna(elev_min) and pd.isna(elev_max):
         return None
 
     # Replace missing elevation boundaries with infinity to support
     # open-ended ranges, such as elevations above a given threshold.
-    lo = (
-        -np.inf
-        if elev_min is None
-        or (isinstance(elev_min, float) and np.isnan(elev_min))
-        else elev_min
-    )
-    hi = (
-        np.inf
-        if elev_max is None
-        or (isinstance(elev_max, float) and np.isnan(elev_max))
-        else elev_max
-      )
+    lo = -np.inf if pd.isna(elev_min) else elev_min
+    hi = np.inf if pd.isna(elev_max) else elev_max
+
+    # Inverted boundaries do not describe a range.
+    if lo > hi:
+        return None
 
     # Evaluate whether the accident elevation falls within the range.
     return int(lo <= float(elev) <= hi)
+
+
+def _any_match(results: list[int | None]) -> int | None:
+    """Return 1 if any result is 1, 0 if all known results are 0, else None."""
+
+    known = [r for r in results if r is not None]
+    return max(known) if known else None
+
+
+def _check_zone(
+    aspect: str | float | None,
+    elev: float | None,
+    zone: tuple,
+) -> tuple[int | None, int | None, int | None]:
+    """Compare an accident with one zone (aspects, elev_min, elev_max).
+
+    Returns the results for aspect, elevation and both combined. The combined
+    result is None unless both aspect and elevation can be evaluated.
+    """
+
+    aspects, lo, up = zone
+    in_aspect = aspect_in_critical(aspect, aspects)
+    in_elevation = elevation_in_critical(elev, lo, up)
+
+    # The bulletin omits the elevation if the danger applies at all altitudes.
+    # Without aspects, the location is not specified at all.
+    if aspects and pd.isna(lo) and pd.isna(up) and not pd.isna(elev):
+        in_elevation = 1
+
+    if in_aspect is None or in_elevation is None:
+        return in_aspect, in_elevation, None
+    return in_aspect, in_elevation, in_aspect * in_elevation
+
+
+def add_critical_flags(
+    accidents: pd.DataFrame,
+    bulletin: pd.DataFrame,
+    problems: pd.DataFrame,
+) -> pd.DataFrame:
+    """Check accidents against the critical zones of the avalanche bulletin.
+
+    Every avalanche problem of the region-day is evaluated separately. The
+    winters 2021/22 and 2022/23 provide no location per problem, so the
+    location of the region-day is used instead.
+
+    ``critical_elev_min`` and ``critical_elev_max`` of a region-day combine all
+    problems and are no reliable range: dry avalanches above 2400 m and wet
+    avalanches below 2000 m result in 2400 to 2000 m. Before 2023/24 a single
+    bulletin has only one boundary, so two boundaries always stem from separate
+    dry and wet bulletins. They are treated as two zones. Their aspects are
+    only known combined, so ``in_critical_zone`` is never 1 in this case.
+
+    Adds three columns with 1 as soon as one problem matches, 0 if no problem
+    with sufficient information matches, and missing otherwise:
+        in_critical_aspect: Accident aspect is critical.
+        in_critical_elevation: Accident elevation is critical.
+        in_critical_zone: Aspect and elevation match the same problem.
+    """
+
+    keys = ["date", "region_id"]
+    days = accidents[keys].drop_duplicates()
+
+    # Collect the zones of all problems that specify a location.
+    zones: dict[tuple, list[tuple]] = {}
+    for row in problems.merge(days, on=keys).itertuples():
+        if row.aspects or pd.notna(row.elev_min) or pd.notna(row.elev_max):
+            zones.setdefault((row.date, row.region_id), []).append(
+                (row.aspects, row.elev_min, row.elev_max)
+            )
+
+    # Use the location of the region-day if no problem specifies one.
+    split_days = set()
+    for row in bulletin.merge(days, on=keys).itertuples():
+        key = (row.date, row.region_id)
+        if key in zones:
+            continue
+        aspects, lo, up = (
+            row.critical_aspects, row.critical_elev_min, row.critical_elev_max
+        )
+        if pd.notna(lo) and pd.notna(up):
+            zones[key] = [(aspects, lo, None), (aspects, None, up)]
+            split_days.add(key)
+        else:
+            zones[key] = [(aspects, lo, up)]
+
+    flags = []
+    for row in accidents.itertuples():
+        key = (row.date, row.region_id)
+        checks = [
+            _check_zone(row.aspect, row.elevation, zone)
+            for zone in zones.get(key, [])
+        ]
+        in_aspect, in_elevation, in_zone = (
+            _any_match([check[i] for check in checks]) for i in range(3)
+        )
+
+        # It is unknown which aspects belong to which of the two zones.
+        if key in split_days and in_zone == 1:
+            in_zone = None
+        flags.append((in_aspect, in_elevation, in_zone))
+
+    accidents = accidents.copy()
+    columns = ["in_critical_aspect", "in_critical_elevation", "in_critical_zone"]
+    accidents[columns] = pd.DataFrame(
+        flags, columns=columns, index=accidents.index, dtype=float
+    )
+    return accidents
 
 
 def fill_from_nearest_station(
@@ -327,46 +429,12 @@ def build_integrated_tables(
     log["bulletin_region_days"] = len(bulletin)
     log["bulletin_problem_rows"] = len(problems)
 
-    # Enrich each accident with the critical slope conditions reported
-    # in the avalanche bulletin for the corresponding region and date.
-    acc = acc_joined.merge(
-        bulletin[
-            [
-                "date",
-                "region_id",
-                "critical_aspects",
-                "critical_elev_min",
-                "critical_elev_max",
-            ]
-        ],
-        on=["date", "region_id"],
-        how="left",
-    )
-
-    # Determine whether the accident occurred on a slope aspect
-    # identified as critical in the avalanche bulletin.
-    acc["in_critical_aspect"] = [
-        aspect_in_critical(a, c)
-        for a, c in zip(
-            acc["aspect"],
-            acc["critical_aspects"])
-    ]
-
-    # Determine whether the accident occurred within the critical
-    # elevation range specified by the avalanche bulletin.
-    acc["in_critical_elevation"] = [
-        elevation_in_critical(e, lo, hi)
-        for e, lo, hi in zip(
-            acc["elevation"],
-            acc["critical_elev_min"],
-            acc["critical_elev_max"])
-    ]
-
-    # Remove intermediate spatial and bulletin attributes while
-    # retaining the derived critical slope indicators.
-    accidents_tbl = acc.drop(
-        columns=["geometry", "critical_aspects", "critical_elev_min", "critical_elev_max"],
-        errors="ignore",
+    # Compare each accident with the critical aspects and elevations of the
+    # avalanche problems reported for the corresponding region and date.
+    accidents_tbl = add_critical_flags(
+        acc_joined.drop(columns=["geometry"]).reset_index(drop=True),
+        bulletin,
+        problems,
     )
 
     # ------------------------------------------------------------------
