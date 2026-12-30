@@ -26,21 +26,19 @@ if str(ROOT) not in sys.path:
 
 from src.analysis.integrate import INTEGRATION_LOG, build_integrated_tables  # noqa: E402
 from src.collect.bulletin import download_bulletin_range  # noqa: E402
-from src.db.load import init_schema, write_table  # noqa: E402
+from src.db.load import load_all, run_sql  # noqa: E402
 from src.paths import BULLETIN_START, STUDY_END  # noqa: E402
 
-# Order matters only for readability of the log; every table is independent.
-TABLE_ORDER = [
-    "regions",
-    "bulletin_region_day",
-    "bulletin_problem",
-    "stations",
-    "station_day",
-    "accidents",
-    "weather_day",
-    "holidays",
-    "region_day",
-]
+# Example query, also serves as a smoke test of the loaded database.
+ACCIDENT_RATE_SQL = """
+SELECT danger_level,
+       COUNT(*) AS region_days,
+       SUM(accident_occurred) AS accident_days,
+       ROUND(100.0 * SUM(accident_occurred) / COUNT(*), 3) AS accident_rate_pct
+FROM region_day
+GROUP BY danger_level
+ORDER BY danger_level
+"""
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -85,11 +83,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     t0 = step(f"3/3 Load tables into {args.db}")
-    init_schema(args.db)
-    for name in TABLE_ORDER:
-        n = write_table(tables[name], name, kind=args.db)
+    for name, n in load_all(tables, args.db).items():
         print(f"    {name:<22} {n:>8} rows")
     done(t0)
+
+    print("\nAccident rate per danger level (region-days with at least one accident):")
+    print(run_sql(ACCIDENT_RATE_SQL, args.db).to_string(index=False))
     return 0
 
 

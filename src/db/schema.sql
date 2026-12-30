@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS bulletin_region_day (
 );
 
 CREATE TABLE IF NOT EXISTS bulletin_problem (
-    id                 INTEGER PRIMARY KEY, -- AUTOINCREMENT in SQLite, SERIAL in PG via loader
+    id                 INTEGER PRIMARY KEY, -- running number 1..n, filled by the loader
     date               DATE NOT NULL,
     region_id          TEXT NOT NULL,
     bulletin_id        TEXT,
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS bulletin_problem (
 
 CREATE TABLE IF NOT EXISTS stations (
     station_code   TEXT PRIMARY KEY,
+    network        TEXT,
     label          TEXT,
     lon            DOUBLE PRECISION,
     lat            DOUBLE PRECISION,
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS station_day (
 CREATE TABLE IF NOT EXISTS accidents (
     avalanche_id            TEXT PRIMARY KEY,
     date                    DATE,
+    date_quality            DOUBLE PRECISION,
     hydrological_year       TEXT,
     canton                  TEXT,
     municipality            TEXT,
@@ -73,6 +75,10 @@ CREATE TABLE IF NOT EXISTS accidents (
     aspect                  TEXT,
     inclination             DOUBLE PRECISION,
     danger_level_reported   DOUBLE PRECISION,
+    danger_subdivision      TEXT,
+    danger_level_reported_2 DOUBLE PRECISION,
+    danger_subdivision_2    TEXT,
+    critical_aspect_elevation INTEGER,
     n_dead                  DOUBLE PRECISION,
     n_caught                DOUBLE PRECISION,
     n_buried                DOUBLE PRECISION,
