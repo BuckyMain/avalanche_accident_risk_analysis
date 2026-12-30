@@ -35,6 +35,41 @@ Raw downloads are cached under `data/raw/`, integrated tables are written to
 `data/processed/` (Parquet + `avalanche.sqlite`) together with
 `integration_log.json`, which documents records lost or gained at each join.
 
+### PostgreSQL (optional)
+
+SQLite is the default and needs no setup. To use PostgreSQL instead, start a local
+server on port **5433** with an empty database `avalanche`, using one of these variants.
+
+**Native installation:** install PostgreSQL 17 from
+[postgresql.org](https://www.postgresql.org/download/), set the port to 5433 in the
+installer and choose a password for the user `postgres`. Then, in PowerShell:
+
+```powershell
+$env:PGPASSWORD = "<your password>"      # only for this terminal session
+& "C:\Program Files\PostgreSQL\17\bin\createdb.exe" -h localhost -p 5433 -U postgres avalanche
+```
+
+On macOS / Linux use `export PGPASSWORD=...` and `createdb` with the same options.
+
+**Docker:** the container is reachable from this computer only, so it runs without a password:
+
+```bash
+docker run -d --name avalanche-pg -p 127.0.0.1:5433:5432 -e POSTGRES_DB=avalanche -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+```
+
+**Load and query** (from the same terminal):
+
+```bash
+python scripts/run_pipeline.py --skip-download --db postgres
+jupyter notebook notebooks/04_postgresql.ipynb
+```
+
+The default connection is `postgresql+psycopg2://postgres@localhost:5433/avalanche`. Set
+`AVALANCHE_POSTGRES_URL` to use another user, host or database. Do not write a password
+into the code or the notebook; `PGPASSWORD` or a
+[pgpass file](https://www.postgresql.org/docs/current/libpq-pgpass.html) is picked up
+automatically. Every load rebuilds all tables in one transaction, so it can be repeated.
+
 ## Data sources (collected by the group)
 
 The data collection modules are located in `src/collect/`.
