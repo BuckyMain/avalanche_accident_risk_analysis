@@ -114,6 +114,43 @@ def free_day_permutation(df: pd.DataFrame, flag: str = "free_day",
     }
 
 
+def weekday_holidays(df: pd.DataFrame) -> pd.DataFrame:
+    """Weekdays from December to April, used to compare holidays with other days."""
+
+    d = df[(df["is_weekend"] == 0) & df["date"].dt.month.isin([12, 1, 2, 3, 4])]
+    return d.assign(period=d["date"].dt.strftime("%Y-%m"), month_no=d["date"].dt.month)
+
+
+def holiday_permutation(df: pd.DataFrame, n_perm: int = N_PERM, seed: int = SEED) -> dict:
+    """Permutation test of holidays on weekdays, stratified by danger level.
+
+    Uses the same excess as ``free_day_permutation``. The holiday labels are
+    shuffled between the weekdays of the same month and winter, so whole dates
+    stay together and holidays are only compared with days of the same season.
+    """
+
+    d = weekday_holidays(df)
+    base = d.groupby("danger_level")["accident_occurred"].transform("mean")
+    days = (
+        d.assign(excess=d["accident_occurred"] - base)
+        .groupby(["period", "date"]).agg(excess=("excess", "sum"), free=("is_holiday", "first"))
+    )
+    observed = days.loc[days["free"] == 1, "excess"].sum()
+    rng = np.random.default_rng(seed)
+    null, center = np.zeros(n_perm), 0.0
+    for _, g in days.groupby("period"):
+        k, x = int(g["free"].sum()), g["excess"].to_numpy()
+        if k:
+            order = rng.random((n_perm, len(x))).argsort(axis=1)[:, :k]
+            null += x[order].sum(axis=1)
+            center += k * x.mean()
+    extreme = np.abs(null - center) >= np.abs(observed - center) - 1e-9
+    return {
+        "holidays": int(days["free"].sum()), "excess": observed, "null_mean": center,
+        "null_sd": null.std(), "p": (extreme.sum() + 1) / (n_perm + 1),
+    }
+
+
 def _row(hypothesis: str, test: str, stat: float, df: str, p: float, measure: str,
          effect: float, p_cluster: float, variant: str) -> dict:
     return {
@@ -283,6 +320,21 @@ def _cmh_rows(df: pd.DataFrame, flag: str, label: str) -> list[dict]:
     ]
 
 
+def _holiday_row(df: pd.DataFrame) -> dict:
+    """Holidays on weekdays compared with other weekdays at the same level."""
+
+    strata = [
+        pd.crosstab(g["is_holiday"], g["accident_occurred"])
+        .reindex(index=[1, 0], columns=[1, 0], fill_value=0).to_numpy()
+        for _, g in weekday_holidays(df).groupby("danger_level")
+    ]
+    cmh = StratifiedTable([t for t in strata if t.sum(axis=1).all()])
+    null = cmh.test_null_odds(correction=False)
+    return _row("H2", "Cochran-Mantel-Haenszel: holiday vs. other weekday within level",
+                null.statistic, "1", null.pvalue, "pooled odds ratio", cmh.oddsratio_pooled,
+                holiday_permutation(df)["p"], "shuffled within month (permutation)")
+
+
 def test_table(rd: pd.DataFrame, acc: pd.DataFrame) -> pd.DataFrame:
     """All tests of H1 to H4 with classical and date-based p-values.
 
@@ -305,6 +357,7 @@ def test_table(rd: pd.DataFrame, acc: pd.DataFrame) -> pd.DataFrame:
         fit = cluster_fit(df, f"accident_occurred ~ {flag}")
         rows.append(_chi2_row(df, flag, "H2", label, fit.pvalues[flag], variant))
         rows += _cmh_rows(df, flag, label)
+    rows.append(_holiday_row(df))
 
     rows.append(critical_aspect_tests(rd, acc)[1])
     rows += _snow_rows(df, "hn_3d_mean", "log_hn_3d")
@@ -358,6 +411,28 @@ def day_types(rd: pd.DataFrame) -> pd.DataFrame:
     out = rate_table(d, "day_type")
     out.insert(1, "n_dates", out["day_type"].map(d.groupby("day_type")["date"].nunique()))
     return out
+
+
+def holiday_odds(rd: pd.DataFrame) -> pd.DataFrame:
+    """Odds ratio of holidays vs. other weekdays, December to April.
+
+    Adjusted for the danger level, and for level and calendar month. The 95%
+    intervals use clusters by date and are rough because of the few holidays.
+    """
+
+    d = weekday_holidays(prepare(rd))
+    base = "accident_occurred ~ is_holiday + C(danger_level)"
+    rows = []
+    for label, formula in [("level", base), ("level and month", base + " + C(month_no)")]:
+        fit = cluster_fit(d, formula)
+        low, high = np.exp(fit.conf_int().loc["is_holiday"])
+        rows.append({
+            "adjusted for": label, "holiday_dates": d.loc[d["is_holiday"] == 1, "date"].nunique(),
+            "holiday_accident_days": int(d.loc[d["is_holiday"] == 1, "accident_occurred"].sum()),
+            "odds_ratio": np.exp(fit.params["is_holiday"]), "ci_low": low, "ci_high": high,
+            "p_date": fit.pvalues["is_holiday"],
+        })
+    return pd.DataFrame(rows)
 
 
 def odds_ratios(rd: pd.DataFrame) -> pd.DataFrame:
