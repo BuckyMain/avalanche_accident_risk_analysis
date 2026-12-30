@@ -3,6 +3,15 @@
 Region-days of the same date share weather, bulletin and visitors. Classical
 tests treat them as independent and give p-values that are too small. Each test
 is therefore accompanied by a variant that treats whole dates as the unit.
+
+Hypotheses of the project concept:
+    H1: Risk per region-day rises up to level 3, then flattens.
+    H2: Same danger level, higher risk on weekends and holidays.
+    H3: Accidents cluster in aspects and elevations flagged as critical.
+    H4: Snow and weather data add predictive value beyond the bulletin.
+
+The snow tests are only a preliminary analysis for H4, which needs a comparison
+of predictions.
 """
 
 from __future__ import annotations
@@ -15,22 +24,26 @@ from statsmodels.stats.contingency_tables import StratifiedTable
 from statsmodels.stats.multitest import multipletests
 from statsmodels.stats.proportion import proportion_confint
 
+from src.analysis.eda import rate_table
+
 SEED = 42
 N_PERM = 99_999
 
 SPEARMAN_FEATURES = [
-    "danger_level", "is_weekend", "hs_mean", "hn_1d_mean", "hn_3d_mean", "snowfall",
+    "danger_level", "is_weekend", "free_day", "hs_mean", "hn_1d_mean", "hn_3d_mean", "snowfall",
     "precip", "t_min", "t_max", "wind_max", "sunshine_s",
 ]
 
 
 def prepare(rd: pd.DataFrame) -> pd.DataFrame:
-    """Add snow variables as log2(1 + cm) and cluster identifiers.
+    """Add snow variables as log2(1 + cm), free days and cluster identifiers.
 
+    ``free_day`` is 1 on Saturdays, Sundays and nationwide public holidays.
     One unit of the log variables is a doubling of 1 + snow in cm.
     """
 
     return rd.assign(
+        free_day=((rd["is_weekend"] == 1) | (rd["is_holiday"] == 1)).astype(int),
         log_hn_3d=np.log2(1 + rd["hn_3d_mean"]),
         log_snowfall=np.log2(1 + rd["snowfall"]),
         date_id=rd["date"].factorize()[0],
@@ -60,27 +73,32 @@ def joint_p(result, term: str) -> float:
     return float(result.wald_test(contrast, use_f=False, scalar=True).pvalue)
 
 
-def weekend_permutation(df: pd.DataFrame, n_perm: int = N_PERM, seed: int = SEED) -> dict:
-    """Permutation test of the weekend effect, stratified by danger level.
+def free_day_permutation(df: pd.DataFrame, flag: str = "free_day",
+                         n_perm: int = N_PERM, seed: int = SEED) -> dict:
+    """Permutation test of the free-day effect, stratified by danger level.
 
-    The statistic is the Mantel-Haenszel excess: accident days on weekends minus
+    The statistic is the Mantel-Haenszel excess: accident days on free days minus
     the number expected if the rate only depended on the level. Under the null
-    hypothesis the weekday has no meaning, so the pair of weekend days is moved
-    to a random (cyclic) position within each calendar week. Whole dates stay
-    together, and weeks with more snow or danger are only compared to themselves.
+    hypothesis the weekday has no meaning, so the free days of each calendar week
+    are moved together to a random (cyclic) position within the week. Whole dates
+    stay together, and weeks are only compared to themselves.
     """
 
     base = df.groupby("danger_level")["accident_occurred"].transform("mean")
-    excess = (df["accident_occurred"] - base).groupby(df["date"]).sum()
-    days = pd.DataFrame({
-        "week": excess.index.to_period("W-SUN"),
-        "weekday": excess.index.dayofweek,
-        "excess": excess.to_numpy(),
-    })
-    grid = days.pivot(index="week", columns="weekday", values="excess").fillna(0).to_numpy()
-    # shifted[:, k]: excess on the weekend moved by k days; k = 0 is the real one.
+    days = (
+        df.assign(excess=df["accident_occurred"] - base)
+        .groupby("date").agg(excess=("excess", "sum"), free=(flag, "first"))
+    )
+    index = [days.index.to_period("W-SUN"), days.index.dayofweek]
+    grid, free = (
+        days[c].groupby(index).first().unstack() for c in ("excess", "free")
+    )
+    # Dates without bulletin have no excess, but weekends remain weekends.
+    free = free.fillna({5: 1, 6: 1}).fillna(0).to_numpy()
+    grid = grid.fillna(0).to_numpy()
+    # shifted[:, k]: excess on free days moved by k days; k = 0 is the real one.
     shifted = np.stack(
-        [grid[:, (5 + k) % 7] + grid[:, (6 + k) % 7] for k in range(7)], axis=1
+        [(grid * np.roll(free, k, axis=1)).sum(axis=1) for k in range(7)], axis=1
     )
     observed = shifted[:, 0].sum()
     center = shifted.mean(axis=1).sum()
@@ -133,20 +151,20 @@ def _snow_rows(df: pd.DataFrame, col: str, log_col: str) -> list[dict]:
     kw = stats.kruskal(no[col], yes[col])
     u = stats.mannwhitneyu(yes[col], no[col]).statistic
     p_rank = cluster_fit(d, "rank_x ~ accident_occurred", kind="ols").pvalues.iloc[1]
-    rows = [_row("H4", f"Kruskal-Wallis: {col} by accident", kw.statistic, "1", kw.pvalue,
+    rows = [_row("H4 (preliminary)", f"Kruskal-Wallis: {col} by accident", kw.statistic, "1", kw.pvalue,
                  "rank-biserial r", 2 * u / (len(yes) * len(no)) - 1, p_rank,
                  "rank regression, SE clustered by date")]
 
     f = stats.f_oneway(no[log_col], yes[log_col])
     p_log = cluster_fit(d, f"{log_col} ~ accident_occurred", kind="ols").pvalues.iloc[1]
-    rows.append(_row("H4", f"ANOVA: log2(1 + {col}) by accident", f.statistic, f"1; {n - 2}",
+    rows.append(_row("H4 (preliminary)", f"ANOVA: log2(1 + {col}) by accident", f.statistic, f"1; {n - 2}",
                      f.pvalue, "eta squared", f.statistic / (f.statistic + n - 2), p_log,
                      "OLS, SE clustered by date"))
 
     formula = f"accident_occurred ~ {log_col} + C(danger_level)"
     fit = smf.logit(formula, d).fit(disp=0)
     p_adj = cluster_fit(d, formula).pvalues[log_col]
-    rows.append(_row("H4", f"Logit: log2(1 + {col}), adjusted for level",
+    rows.append(_row("H4 (preliminary)", f"Logit: log2(1 + {col}), adjusted for level",
                      fit.tvalues[log_col] ** 2, "1", fit.pvalues[log_col], "odds ratio",
                      np.exp(fit.params[log_col]), p_adj, "logit, SE clustered by date"))
     return rows
@@ -245,6 +263,26 @@ def critical_shares(acc: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _cmh_rows(df: pd.DataFrame, flag: str, label: str) -> list[dict]:
+    """Free-day effect within levels: pooled odds ratio and its homogeneity."""
+
+    strata = [
+        pd.crosstab(g[flag], g["accident_occurred"]).loc[[1, 0], [1, 0]].to_numpy()
+        for _, g in df.groupby("danger_level")
+    ]
+    cmh = StratifiedTable(strata)
+    null, equal = cmh.test_null_odds(correction=False), cmh.test_equal_odds()
+    interaction = cluster_fit(df, f"accident_occurred ~ {flag} * C(danger_level)")
+    return [
+        _row("H2", f"Cochran-Mantel-Haenszel: {label} within level", null.statistic,
+             "1", null.pvalue, "pooled odds ratio", cmh.oddsratio_pooled,
+             free_day_permutation(df, flag)["p"], "moved within weeks (permutation)"),
+        _row("H2", f"Breslow-Day: {label} effect equal in all levels",
+             equal.statistic, str(len(strata) - 1), equal.pvalue, "-", np.nan,
+             joint_p(interaction, f"{flag}:"), "logit interaction, clustered by date"),
+    ]
+
+
 def test_table(rd: pd.DataFrame, acc: pd.DataFrame) -> pd.DataFrame:
     """All tests of H1 to H4 with classical and date-based p-values.
 
@@ -252,28 +290,21 @@ def test_table(rd: pd.DataFrame, acc: pd.DataFrame) -> pd.DataFrame:
     """
 
     df = prepare(rd)
-    level = cluster_fit(df, "accident_occurred ~ C(danger_level)")
-    weekend = cluster_fit(df, "accident_occurred ~ is_weekend")
+    by_level = "accident_occurred ~ C(danger_level, Treatment(3))"
+    level_4 = "C(danger_level, Treatment(3))[T.4]"
+    plain, clustered = smf.logit(by_level, df).fit(disp=0), cluster_fit(df, by_level)
+    variant = "logit, SE clustered by date"
     rows = [
-        _chi2_row(df, "danger_level", "H1", "danger level", joint_p(level, "danger_level"),
-                  "logit, SE clustered by date"),
-        _chi2_row(df, "is_weekend", "H2", "weekend", weekend.pvalues["is_weekend"],
-                  "logit, SE clustered by date"),
+        _chi2_row(df, "danger_level", "H1", "danger level",
+                  joint_p(clustered, "danger_level"), variant),
+        _row("H1", "Logit: level 4 vs. level 3", plain.tvalues[level_4] ** 2, "1",
+             plain.pvalues[level_4], "odds ratio", np.exp(plain.params[level_4]),
+             clustered.pvalues[level_4], variant),
     ]
-
-    strata = [
-        pd.crosstab(g["is_weekend"], g["accident_occurred"]).loc[[1, 0], [1, 0]].to_numpy()
-        for _, g in df.groupby("danger_level")
-    ]
-    cmh = StratifiedTable(strata)
-    null, equal = cmh.test_null_odds(correction=False), cmh.test_equal_odds()
-    rows.append(_row("H2", "Cochran-Mantel-Haenszel: weekend within level", null.statistic,
-                     "1", null.pvalue, "pooled odds ratio", cmh.oddsratio_pooled,
-                     weekend_permutation(df)["p"], "weekend moved within weeks (permutation)"))
-    interaction = cluster_fit(df, "accident_occurred ~ is_weekend * C(danger_level)")
-    rows.append(_row("H2", "Breslow-Day: weekend effect equal in all levels",
-                     equal.statistic, str(len(strata) - 1), equal.pvalue, "-", np.nan,
-                     joint_p(interaction, "is_weekend:"), "logit interaction, clustered by date"))
+    for flag, label in [("free_day", "weekend or holiday"), ("is_weekend", "weekend")]:
+        fit = cluster_fit(df, f"accident_occurred ~ {flag}")
+        rows.append(_chi2_row(df, flag, "H2", label, fit.pvalues[flag], variant))
+        rows += _cmh_rows(df, flag, label)
 
     rows.append(critical_aspect_tests(rd, acc)[1])
     rows += _snow_rows(df, "hn_3d_mean", "log_hn_3d")
@@ -285,35 +316,106 @@ def test_table(rd: pd.DataFrame, acc: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def odds_ratios(rd: pd.DataFrame) -> pd.DataFrame:
-    """Odds ratios with 95% intervals and p-values for several cluster choices.
+def level_steps(rd: pd.DataFrame) -> pd.DataFrame:
+    """Size of each step between danger levels with 95% intervals.
 
-    One model per snow variable, both including danger level and weekend. The
-    intervals use clusters by date.
+    Reports the odds ratio (relative step) and the difference of the rates in
+    percentage points (absolute step). The last two rows compare the step 3 to 4
+    with the step 2 to 3: values below 1 (odds ratio) or 0 (difference) mean
+    flattening. Standard errors are clustered by date.
+    """
+
+    df = prepare(rd)
+    formula = "accident_occurred ~ C(danger_level) - 1"
+    logit = cluster_fit(df, formula)
+    linear = cluster_fit(df, formula, kind="ols")
+    contrasts = {
+        "level 1 to 2": [-1, 1, 0, 0], "level 2 to 3": [0, -1, 1, 0],
+        "level 3 to 4": [0, 0, -1, 1], "step 3 to 4 vs. step 2 to 3": [0, 1, -2, 1],
+    }
+    rows = []
+    for label, contrast in contrasts.items():
+        ratio, diff = logit.t_test(contrast), linear.t_test(contrast)
+        low, high = np.exp(ratio.conf_int()[0])
+        d_low, d_high = diff.conf_int()[0] * 100
+        rows.append({
+            "step": label, "odds_ratio": np.exp(ratio.effect[0]),
+            "or_ci95": f"{low:.2f} to {high:.2f}", "p_or": float(ratio.pvalue),
+            "difference_pp": diff.effect[0] * 100,
+            "diff_ci95": f"{d_low:.2f} to {d_high:.2f}", "p_diff": float(diff.pvalue),
+        })
+    return pd.DataFrame(rows)
+
+
+def day_types(rd: pd.DataFrame) -> pd.DataFrame:
+    """Accident-day rate for weekdays, weekends and nationwide holidays."""
+
+    labels = {
+        (0, 0): "weekday", (1, 0): "weekend",
+        (0, 1): "holiday on a weekday", (1, 1): "holiday on a weekend",
+    }
+    d = rd.assign(day_type=[labels[k] for k in zip(rd["is_weekend"], rd["is_holiday"])])
+    out = rate_table(d, "day_type")
+    out.insert(1, "n_dates", out["day_type"].map(d.groupby("day_type")["date"].nunique()))
+    return out
+
+
+def odds_ratios(rd: pd.DataFrame) -> pd.DataFrame:
+    """Odds ratios at the same danger level for several cluster choices.
+
+    Every model includes the danger level, the snow models also ``free_day``.
+    The 95% intervals use clusters by date.
     """
 
     df = prepare(rd)
     clusters = {"date": "date_id", "week": "week_id",
                 "date_and_region": ["date_id", "region_code"]}
-    level = "C(danger_level, Treatment(2))"
-    base = f"accident_occurred ~ {level} + is_weekend"
+    base = "accident_occurred ~ C(danger_level) + "
     specs = [
-        (base, {f"{level}[T.{k}]": f"level {k} vs. 2" for k in (1, 3, 4)}
-         | {"is_weekend": "weekend vs. weekday"}),
-        (base + " + log_hn_3d", {"log_hn_3d": "hn_3d: doubling of 1 + cm"}),
-        (base + " + log_snowfall", {"log_snowfall": "snowfall: doubling of 1 + cm"}),
+        ("free_day", "free_day", "weekend or holiday"),
+        ("is_weekend", "is_weekend", "weekend"),
+        ("free_day + log_hn_3d", "log_hn_3d", "hn_3d: doubling of 1 + cm"),
+        ("free_day + log_snowfall", "log_snowfall", "snowfall: doubling of 1 + cm"),
     ]
     rows = []
-    for formula, terms in specs:
-        fits = {name: cluster_fit(df, formula, c) for name, c in clusters.items()}
-        ci = np.exp(fits["date"].conf_int())
-        for term, label in terms.items():
-            rows.append({
-                "term": label, "odds_ratio": np.exp(fits["date"].params[term]),
-                "ci_low": ci.loc[term, 0], "ci_high": ci.loc[term, 1],
-                **{f"p_{name}": fit.pvalues[term] for name, fit in fits.items()},
-            })
+    for terms, term, label in specs:
+        fits = {name: cluster_fit(df, base + terms, c) for name, c in clusters.items()}
+        ci = np.exp(fits["date"].conf_int().loc[term])
+        rows.append({
+            "term": label, "odds_ratio": np.exp(fits["date"].params[term]),
+            "ci_low": ci[0], "ci_high": ci[1],
+            **{f"p_{name}": fit.pvalues[term] for name, fit in fits.items()},
+        })
     return pd.DataFrame(rows)
+
+
+def level_check(acc: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Compare the bulletin level with the level stored in the accident record.
+
+    Returns the agreement per winter and all accidents that differ. The accident
+    record can hold a second rating; ``same_max`` compares the higher of both.
+    """
+
+    d = acc[acc["has_bulletin"]].copy()
+    first = d["danger_level_reported"]
+    d["reported_max"] = d[["danger_level_reported", "danger_level_reported_2"]].max(axis=1)
+    level = d["danger_level"].astype(float)
+    d = d.assign(
+        known=first.notna(), same=level == first, bulletin_higher=level > first,
+        bulletin_lower=level < first, same_max=level == d["reported_max"],
+    )
+    flags = ["known", "same", "bulletin_higher", "bulletin_lower", "same_max"]
+    table = d.groupby("winter")[flags].sum()
+    table.loc["all"] = table.sum()
+    table.insert(1, "not_reported", (~d["known"]).groupby(d["winter"]).sum())
+    table.loc["all", "not_reported"] = (~d["known"]).sum()
+    table["same_%"] = (table["same"] / table["known"] * 100).round(1)
+    table["same_max_%"] = (table["same_max"] / table["known"] * 100).round(1)
+    counts = ["known", "not_reported", *flags[1:]]
+    differs = d[d["known"] & ~(d["same"] & d["same_max"])]
+    cols = ["date", "region_id", "danger_level", "danger_level_reported",
+            "danger_level_reported_2"]
+    return table.astype({c: int for c in counts}), differs[cols].reset_index(drop=True)
 
 
 def spearman_table(rd: pd.DataFrame, features: list[str] = SPEARMAN_FEATURES) -> pd.DataFrame:
