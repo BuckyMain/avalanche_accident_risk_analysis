@@ -14,7 +14,7 @@ Four winters (2021/22 to 2024/25), 83,640 region-days, 545 of them with a record
 - **Weekend:** the odds of an accident day are about 2.4 times those of a weekday at the same danger level.
 - **Region:** northern and central Grisons and Valais have the highest rates.
 - **Snow and weather data:** no clear improvement over the bulletin in the test winter 2024/25
-  (random forest: ROC AUC 0.801 instead of 0.781, 95 % interval of the difference -0.003 to 0.042).
+  (random forest: ROC AUC 0.796 instead of 0.782, 95 % interval of the difference -0.008 to 0.037).
 
 The number of people in the terrain is unknown and only recorded accidents are included, so these are
 associations and not causes.
