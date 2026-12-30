@@ -620,6 +620,22 @@ def odds_ratios(result) -> pd.DataFrame:
     return table
 
 
+def level_contrast(result, level: int, versus: int) -> pd.Series:
+    """Odds ratio between two danger levels of a main-effects model (level 2 is the reference)."""
+
+    names = list(result.params.index)
+    contrast = np.zeros(len(names))
+    for lv, sign in ((level, 1), (versus, -1)):
+        if lv != 2:
+            contrast[names.index(f"C(danger_level, Treatment(2))[T.{lv}]")] = sign
+    test = result.t_test(contrast)
+    low, high = np.exp(test.conf_int()[0])
+    return pd.Series(
+        {"OR": np.exp(test.effect[0]), "low": low, "high": high, "p": float(test.pvalue)},
+        name=f"Level {level} vs {versus}",
+    )
+
+
 def weekend_effect_by_level(result) -> tuple[pd.DataFrame, float]:
     """Weekend odds ratio within each danger level and joint interaction p-value."""
 
