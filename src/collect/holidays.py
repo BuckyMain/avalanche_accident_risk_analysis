@@ -81,15 +81,16 @@ def _fallback_swiss_holidays(years: list[int]) -> pd.DataFrame:
 
 def load_holidays(years: list[int] | None = None, force: bool = False) -> pd.DataFrame:
     """
-    Load, parse and standardize Swiss public holiday records.
+    Load, parse and standardize nationwide Swiss public holidays.
 
     Retrieve holiday data from the OpenHolidays API or local cache,
     normalize date values and expand multi-day holidays into individual
-    daily records.
+    daily records. Regional (cantonal) holidays are excluded because they
+    do not apply to the whole country.
 
     :param years: Calendar years to include in the dataset.
     :param force: Ignore the existing cache and download fresh data.
-    :return: DataFrame containing daily public holiday records.
+    :return: DataFrame containing daily nationwide holiday records.
     """
 
     # Use the predefined study period if no specific years are provided.
@@ -145,7 +146,12 @@ def load_holidays(years: list[int] | None = None, force: bool = False) -> pd.Dat
     # Convert the collected holiday records into a DataFrame.
     df = pd.DataFrame(rows)
 
-    # Use fallback data if the API returns no holiday records.
+    # Keep nationwide holidays only. This must happen before duplicate dates
+    # are dropped, otherwise a regional entry could replace a national one.
+    if not df.empty:
+        df = df[df["nationwide"].eq(True)]
+
+    # Use fallback data if the API returns no nationwide holiday records.
     if df.empty:
         return _fallback_swiss_holidays(years)
 
