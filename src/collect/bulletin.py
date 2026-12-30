@@ -227,7 +227,7 @@ def _merge_region_day(parts: list[dict]) -> dict:
     # The first bulletin is retained if several share the highest level.
     top = max(parts, key=lambda p: p["danger_level"] or 0)
 
-    # Wet-snow bulletins have no subdivision. Use the one of another
+    # Wet-snow ratings have no subdivision. Use the one of another
     # bulletin with the same danger level if available.
     subdivision = next(
         (
@@ -263,8 +263,9 @@ def _merge_region_day(parts: list[dict]) -> dict:
 def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Parse one bulletin JSON into region-day and problem tables.
 
-    The danger level is the all-day rating. Without an all-day rating, or if
-    several bulletins cover a region, the highest level of the day is used.
+    The danger level is the highest level of the day across all danger ratings
+    and all bulletins covering a region. This includes ratings that only apply
+    later in the day, such as wet-snow avalanches in the afternoon.
     """
 
     # Load the raw bulletin data from the local JSON file.
@@ -299,11 +300,12 @@ def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         # Extract the avalanche danger ratings.
         danger_ratings = b.get("dangerRatings") or []
 
-        # Prefer the all-day danger rating.
-        # If unavailable, use the highest rating of the day.
-        rating = next(
-            (r for r in danger_ratings if r.get("validTimePeriod") == "all_day"),
-            max(danger_ratings, key=_danger_level, default={}),
+        # Use the highest rating of the day.
+        # Prefer the all-day rating if several share the highest level.
+        rating = max(
+            danger_ratings,
+            key=lambda r: (_danger_level(r), r.get("validTimePeriod") == "all_day"),
+            default={},
         )
 
         # Convert the textual danger rating into its numeric level.
