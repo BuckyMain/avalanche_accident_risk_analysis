@@ -1,9 +1,26 @@
-"""Collect SLF / EAWS avalanche bulletins (archive + live)."""
+"""Collect SLF / EAWS avalanche bulletins (archive + live).
+
+The archive contains three generations of the bulletin format:
+
+- 2021-12-01 to 2022-04-19: aspects and elevation belong to the danger
+  rating. Days with a morning and an afternoon map list each region twice.
+- 2022-04-20 to 2023-04-30: aspects, elevation and (from 2022/23) the danger
+  level detail are stored in ``customData``. In April 2022 regions use the key
+  ``regionId`` and ratings may be split into ``earlier`` and ``later``. In
+  2022/23 days with separate dry and wet bulletins list each region twice.
+- From 2023/24: aspects and elevation belong to each avalanche problem.
+
+Not available in the source and therefore left empty: problem types
+(``problem_types`` is "" and ``n_problems`` is 0) and ``danger_subdivision``
+for the whole winter 2021/22, as well as aspects and elevation per individual
+avalanche problem in 2022/23.
+"""
 
 # Postpone the evaluation of type annotations
 from __future__ import annotations
 
 import json
+import warnings
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -22,6 +39,17 @@ LIVE_URL = "https://aws.slf.ch/api/bulletin/caaml/en/json"
 # Local storage directories for historical and live bulletin files.
 ARCHIVE_DIR = RAW / "bulletin"
 LIVE_DIR = LIVE / "bulletin"
+
+# Slope aspects in clockwise order.
+ASPECTS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+
+# Danger level details of 2022/23 mapped to the subdivision labels
+# used from 2023/24 onwards.
+LEVEL_DETAIL_MAP = {
+    "LEVDET_MINUS": "minus",
+    "LEVDET_NEUTRAL": "neutral",
+    "LEVDET_PLUS": "plus",
+}
 
 
 def _daterange(start: str, end: str) -> Iterable[date]:
@@ -122,16 +150,130 @@ def _parse_elevation(elev: dict | None) -> tuple[float | None, float | None]:
     return lower, upper
 
 
+def _parse_legacy_location(
+    bulletin: dict,
+    rating: dict,
+) -> tuple[list[str], float | None, float | None]:
+    """Extract critical aspects and elevation from the formats before 2023/24."""
+
+    # Until 2022-04-19 the location is part of the danger rating.
+    aspects = rating.get("aspect")
+    elevation = rating.get("elevation")
+
+    # Afterwards it is part of the custom data, stored under "SLF" or,
+    # from 2022-12-08 to 2022-12-11, under "CH".
+    custom = bulletin.get("customData")
+    if isinstance(custom, dict):
+        for provider in ("SLF", "CH"):
+            location = (custom.get(provider) or {}).get("avalancheProneLocation")
+            if location:
+                aspects = location.get("aspects")
+                elevation = location.get("elevation")
+                break
+
+    # Expand a clockwise range such as NW to E into single aspects.
+    if isinstance(aspects, dict):
+        first = ASPECTS.index(aspects["from"])
+        steps = (ASPECTS.index(aspects["to"]) - first) % len(ASPECTS)
+        aspects = [ASPECTS[(first + i) % len(ASPECTS)] for i in range(steps + 1)]
+
+    # April 2022 provides only the altitude above which the danger applies.
+    if isinstance(elevation, str):
+        elevation = {"lowerBound": elevation}
+
+    # 2022/23 combines an altitude with an indicator. "ALL" has no altitude
+    # and results in undefined boundaries.
+    elif elevation and "indicator" in elevation:
+        bound = {"ABOVE": "lowerBound", "BELOW": "upperBound"}.get(
+            elevation["indicator"]
+        )
+        elevation = {bound: elevation.get("altitude")} if bound else None
+
+    lower, upper = _parse_elevation(elevation)
+    return aspects or [], lower, upper
+
+
+def _parse_subdivision(bulletin: dict, rating: dict) -> str | None:
+    """Extract the danger level subdivision (minus, neutral or plus)."""
+
+    # From 2023/24 the subdivision is part of the danger rating.
+    custom = rating.get("customData")
+    if isinstance(custom, dict) and custom:
+        return (custom.get("CH") or {}).get("subdivision")
+
+    # In 2022/23 it is part of the bulletin's custom data.
+    custom = bulletin.get("customData")
+    if not isinstance(custom, dict):
+        return None
+    detail = (custom.get("SLF") or {}).get("dangerLevelDetail") or (
+        (custom.get("CH") or {}).get("dangerlevel") or {}
+    ).get("level_detail")
+    return LEVEL_DETAIL_MAP.get(detail)
+
+
+def _danger_level(rating: dict) -> int:
+    """Return the numeric danger level of a rating, or 0 if unknown."""
+
+    return DANGER_MAP.get((rating.get("mainValue") or "").lower(), 0)
+
+
+def _merge_region_day(parts: list[dict]) -> dict:
+    """Combine all bulletins covering the same region on the same day.
+
+    The bulletin with the highest danger level determines the danger level.
+    Problem types, aspects and elevations are combined across all bulletins.
+    """
+
+    # The first bulletin is retained if several share the highest level.
+    top = max(parts, key=lambda p: p["danger_level"] or 0)
+
+    # Wet-snow bulletins have no subdivision. Use the one of another
+    # bulletin with the same danger level if available.
+    subdivision = next(
+        (
+            p["danger_subdivision"]
+            for p in parts
+            if p["danger_level"] == top["danger_level"] and p["danger_subdivision"]
+        ),
+        None,
+    )
+
+    problem_types = sorted(set().union(*(p["problem_types"] for p in parts)))
+    aspects = sorted(set().union(*(p["aspects"] for p in parts)))
+    lowers = [lo for p in parts for lo in p["elev_lowers"]]
+    uppers = [up for p in parts for up in p["elev_uppers"]]
+
+    return {
+        "bulletin_id": top["bulletin_id"],
+        "danger_level": top["danger_level"],
+        "danger_label": top["danger_label"],
+        "danger_subdivision": subdivision,
+        "n_problems": len(problem_types),
+        "problem_types": "|".join(problem_types),
+        "critical_aspects": "|".join(aspects),
+
+        # A missing boundary represents an open-ended elevation range.
+        # Example: above 2400 m has no upper boundary.
+        "critical_elev_min": min(lowers) if lowers else None,
+        "critical_elev_max": max(uppers) if uppers else None,
+        "publication_time": top["publication_time"],
+    }
+
+
 def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Parse one bulletin JSON into region-day and problem tables."""
+    """Parse one bulletin JSON into region-day and problem tables.
+
+    The danger level is the all-day rating. Without an all-day rating, or if
+    several bulletins cover a region, the highest level of the day is used.
+    """
 
     # Load the raw bulletin data from the local JSON file.
     data = json.loads(path.read_text(encoding="utf-8"))
     bulletins = data.get("bulletins") or []
 
-    # Store aggregated regional information and individual
+    # Store the bulletins of each region and individual
     # avalanche problems in separate collections.
-    region_rows: list[dict] = []
+    region_parts: dict[str, list[dict]] = {}
     problem_rows: list[dict] = []
 
     # Infer the bulletin date from the filename.
@@ -158,36 +300,29 @@ def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
         danger_ratings = b.get("dangerRatings") or []
 
         # Prefer the all-day danger rating.
-        # If unavailable, use the first available rating.
+        # If unavailable, use the highest rating of the day.
         rating = next(
             (r for r in danger_ratings if r.get("validTimePeriod") == "all_day"),
-            danger_ratings[0] if danger_ratings else {},
+            max(danger_ratings, key=_danger_level, default={}),
         )
 
         # Convert the textual danger rating into its numeric level.
         main_value = (rating.get("mainValue") or "").lower()
         danger_level = DANGER_MAP.get(main_value)
 
-        # Extract Switzerland-specific danger level subdivisions.
-        subdivision = None
-        custom = rating.get("customData") or {}
-        if isinstance(custom, dict):
-            ch = custom.get("CH") or {}
-            subdivision = ch.get("subdivision")
-
         # Extract all reported avalanche problems.
         problems = b.get("avalancheProblems") or []
 
-        # Collect unique problem types and sort them consistently.
-        problem_types = sorted(
-            {p.get("problemType") for p in problems if p.get("problemType")}
-        )
+        # Collect unique problem types.
+        problem_types = {p.get("problemType") for p in problems if p.get("problemType")}
 
         # Collect critical slope aspects and elevation boundaries
-        # across all avalanche problems in the bulletin.
-        all_aspects: set[str] = set()
-        elev_lowers: list[float] = []
-        elev_uppers: list[float] = []
+        # across all avalanche problems in the bulletin. Older formats
+        # provide a single location for the entire bulletin instead.
+        legacy_aspects, lo, up = _parse_legacy_location(b, rating)
+        all_aspects: set[str] = set(legacy_aspects)
+        elev_lowers: list[float] = [lo] if lo is not None else []
+        elev_uppers: list[float] = [up] if up is not None else []
 
         for p in problems:
 
@@ -202,47 +337,30 @@ def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
             if up is not None:
                 elev_uppers.append(up)
 
-        # Aggregate elevation boundaries across avalanche problems.
-        critical_elev_min = min(elev_lowers) if elev_lowers else None
-        critical_elev_max = max(elev_uppers) if elev_uppers else None
-
-        # Preserve open-ended elevation ranges.
-        # Example: above 2400 m has no upper boundary.
-        if elev_lowers and not elev_uppers:
-            critical_elev_min = min(elev_lowers)
-            critical_elev_max = None
-
-        # Example: below 1800 m has no lower boundary.
-        if elev_uppers and not elev_lowers:
-            critical_elev_max = max(elev_uppers)
-            critical_elev_min = None
+        part = {
+            "bulletin_id": b.get("bulletinID"),
+            "danger_level": danger_level,
+            "danger_label": main_value,
+            "danger_subdivision": _parse_subdivision(b, rating),
+            "problem_types": problem_types,
+            "aspects": all_aspects,
+            "elev_lowers": elev_lowers,
+            "elev_uppers": elev_uppers,
+            "publication_time": b.get("publicationTime"),
+        }
 
         # A single bulletin can apply to multiple warning regions.
-        # Create a separate record for each affected region.
+        # Assign it to each affected region.
         for region in b.get("regions") or []:
-            region_id = region.get("regionID") or region.get("id")
+            region_id = (
+                region.get("regionID") or region.get("regionId") or region.get("id")
+            )
 
             # Skip regions without a valid identifier.
             if not region_id:
                 continue
 
-            # Create an aggregated regional bulletin record.
-            region_rows.append(
-                {
-                    "date": bulletin_date,
-                    "region_id": region_id,
-                    "bulletin_id": b.get("bulletinID"),
-                    "danger_level": danger_level,
-                    "danger_label": main_value,
-                    "danger_subdivision": subdivision,
-                    "n_problems": len(problem_types),
-                    "problem_types": "|".join(problem_types),
-                    "critical_aspects": "|".join(sorted(all_aspects)),
-                    "critical_elev_min": critical_elev_min,
-                    "critical_elev_max": critical_elev_max,
-                    "publication_time": b.get("publicationTime"),
-                }
-            )
+            region_parts.setdefault(region_id, []).append(part)
 
             # Create a detailed record for every avalanche problem
             # associated with the current region.
@@ -262,6 +380,12 @@ def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
                     }
                 )
 
+    # Create exactly one aggregated record per region and day.
+    region_rows = [
+        {"date": bulletin_date, "region_id": region_id, **_merge_region_day(parts)}
+        for region_id, parts in region_parts.items()
+    ]
+
     # Convert the collected records into pandas DataFrames.
     region_df = pd.DataFrame(region_rows)
     problem_df = pd.DataFrame(problem_rows)
@@ -269,10 +393,6 @@ def parse_bulletin_file(path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     if not region_df.empty:
         # Normalize the date column for filtering and analysis.
         region_df["date"] = pd.to_datetime(region_df["date"])
-
-        # Ensure that the regional table contains only one record
-        # per region and date by retaining the first occurrence.
-        region_df = region_df.drop_duplicates(subset=["date", "region_id"], keep="first")
 
     if not problem_df.empty:
         # Normalize dates while retaining individual problem records.
@@ -291,6 +411,9 @@ def load_bulletin_tables(
     region_parts: list[pd.DataFrame] = []
     problem_parts: list[pd.DataFrame] = []
 
+    # Record files that cannot be parsed or contain no regions.
+    skipped: list[str] = []
+
     for day in _daterange(start, end):
         # Only process dates within the defined winter season.
         if day.month not in {10, 11, 12, 1, 2, 3, 4}:
@@ -303,16 +426,25 @@ def load_bulletin_tables(
 
         try:
             rdf, pdf = parse_bulletin_file(path)
-        except Exception:
+        except Exception as exc:
             # Skip malformed or unreadable files without
             # interrupting the entire data loading process.
+            skipped.append(f"{path.name} ({type(exc).__name__})")
             continue
+        if rdf.empty:
+            skipped.append(f"{path.name} (no regions)")
 
         # Only collect DataFrames that contain actual records.
         if not rdf.empty:
             region_parts.append(rdf)
         if not pdf.empty:
             problem_parts.append(pdf)
+
+    if skipped:
+        warnings.warn(
+            f"Skipped {len(skipped)} bulletin file(s): {', '.join(skipped)}",
+            stacklevel=2,
+        )
 
     # Combine all regional bulletin records into a single DataFrame.
     region_df = (
