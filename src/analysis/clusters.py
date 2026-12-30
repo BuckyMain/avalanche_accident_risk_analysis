@@ -28,7 +28,7 @@ FEATURES = {
     "snowfall": "Snowfall, model (cm)",
     "t_max": "Max. temperature (°C)",
     "t_min": "Min. temperature (°C)",
-    "wind_max": "Max. wind (m/s)",
+    "wind_max": "Max. wind (km/h)",  # Open-Meteo default unit
     "sunshine_s": "Sunshine (h)",
 }
 SKEWED = ["hs_mean", "hn_1d_mean", "hn_3d_mean", "snowfall"]
