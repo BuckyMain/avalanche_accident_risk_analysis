@@ -264,9 +264,9 @@ def build_integrated_tables(
     # identified as critical in the avalanche bulletin.
     acc["in_critical_aspect"] = [
         aspect_in_critical(a, c)
-        for a, c in zip((
+        for a, c in zip(
             acc["aspect"],
-            acc["critical_aspects"]))
+            acc["critical_aspects"])
     ]
 
     # Determine whether the accident occurred within the critical

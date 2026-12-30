@@ -12,9 +12,9 @@ MODELS = ROOT / "models"
 NOTEBOOKS = ROOT / "notebooks"
 SRC = ROOT / "src"
 
-# Study window: bulletin archive starts 2021-12-01; accidents available through 2023/24.
+# Study window: bulletin archive starts 2021-12-01; four winters through 2024/25.
 BULLETIN_START = "2021-12-01"
-STUDY_END = "2024-04-30"
+STUDY_END = "2025-04-30"
 
 DANGER_MAP = {
     "low": 1,

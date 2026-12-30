@@ -14,10 +14,12 @@ from src.paths import RAW
 
 # URL of the historical Swiss avalanche accident dataset
 # Provided by SLF (Institute for Snow and Avalanche Research) via EnviDat
+# Use the current resource (updated 2025-12-15, includes winter 2024/25).
+# The older "version2_..." resource ends with winter 2023/24.
 ACCIDENTS_URL = (
     "https://www.envidat.ch/dataset/aa035efb-630a-4b7f-a406-f7a579a74de9/"
-    "resource/944beac1-11d1-4c84-9bd9-683d12a3c581/download/"
-    "version2_avalanche_accidents_all_switzerland_since_1970.csv"
+    "resource/9c1015af-0145-4ee8-968e-075158bc2228/download/"
+    "avalanche_accidents_all_switzerland_since_1970.csv"
 )
 
 # Local cache path for storing the original downloaded CSV file
