@@ -1,6 +1,7 @@
 """Collect Open-Meteo archive weather for region centroids."""
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -14,6 +15,10 @@ WEATHER_DIR = RAW / "weather"
 # Open-Meteo API endpoint for historical weather data.
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 
+# Days until the archive is complete. Later days are never requested, so an
+# end date in the future neither fails nor invalidates the cache on every call.
+ARCHIVE_DELAY_DAYS = 5
+
 
 def fetch_point_weather(
     lat: float,
@@ -26,6 +31,10 @@ def fetch_point_weather(
     """
     Retrieve historical daily weather data for a geographical location.
 
+    The cache is only used if it covers the requested period. Otherwise the
+    union of the cached and requested period is downloaded, so the cache
+    never shrinks. Days not yet available in the archive are left out.
+
     :param lat: Latitude of the geographical location.
     :param lon: Longitude of the geographical location.
     :param start: Start date of the requested period.
@@ -35,18 +44,34 @@ def fetch_point_weather(
     :return: DataFrame containing daily weather features.
     """
 
-    # Reuse previously downloaded weather data unless a fresh
-    # API request is explicitly required.
-    if cache_path is not None and cache_path.exists() and not force:
-        return pd.read_parquet(cache_path)
+    # Limit the requested period to days available in the archive.
+    first = pd.Timestamp(start)
+    last = min(
+        pd.Timestamp(end),
+        pd.Timestamp.today().normalize() - pd.Timedelta(days=ARCHIVE_DELAY_DAYS),
+    )
+    if first > last:
+        return pd.DataFrame()
+
+    # Reuse previously downloaded weather data if it covers the requested
+    # period, otherwise extend the download to keep the cached days.
+    load_first, load_last = first, last
+    if cache_path is not None and cache_path.exists():
+        cached = pd.read_parquet(cache_path)
+        if not cached.empty:
+            cached_first, cached_last = cached["date"].min(), cached["date"].max()
+            if not force and cached_first <= first and cached_last >= last:
+                return cached[cached["date"].between(first, last)].reset_index(drop=True)
+            load_first = min(first, cached_first)
+            load_last = max(last, cached_last)
 
     # Configure the API request with geographical coordinates,
     # the requested date range and daily weather variables.
     params = {
         "latitude": lat,
         "longitude": lon,
-        "start_date": start,
-        "end_date": end,
+        "start_date": load_first.strftime("%Y-%m-%d"),
+        "end_date": load_last.strftime("%Y-%m-%d"),
         "daily": ",".join(
             [
                 # Maximum and minimum daily air temperature at 2 m.
@@ -107,7 +132,7 @@ def fetch_point_weather(
     if cache_path is not None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         df.to_parquet(cache_path, index=False)
-    return df
+    return df[df["date"].between(first, last)].reset_index(drop=True)
 
 
 def fetch_weather_for_regions(
@@ -164,8 +189,9 @@ def fetch_weather_for_regions(
                     cache_path=cache,
                     force=force,
                 )
-            except Exception:
-                # Skip failed requests without interrupting remaining weather collection.
+            except Exception as exc:
+                # Report and skip failed requests without interrupting remaining weather collection.
+                warnings.warn(f"Weather download failed for major region {mid}: {exc}")
                 continue
 
             # Skip regions without available weather measurements.
@@ -217,8 +243,9 @@ def fetch_weather_for_regions(
                 cache_path=cache,
                 force=force,
             )
-        except Exception:
-            # Skip failed region requests without stopping entire weather collection process
+        except Exception as exc:
+            # Report and skip failed requests without stopping entire weather collection process
+            warnings.warn(f"Weather download failed for region {rid}: {exc}")
             continue
 
         # Skip regions without available weather measurements.
