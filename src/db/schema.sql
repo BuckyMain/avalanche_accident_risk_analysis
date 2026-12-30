@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS accidents (
     activity                TEXT,
     region_id               TEXT,
     in_critical_aspect      INTEGER,
-    in_critical_elevation   INTEGER
+    in_critical_elevation   INTEGER,
+    in_critical_zone        INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS weather_day (
