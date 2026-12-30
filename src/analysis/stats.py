@@ -38,7 +38,7 @@ SPEARMAN_FEATURES = [
 def prepare(rd: pd.DataFrame) -> pd.DataFrame:
     """Add snow variables as log2(1 + cm), free days and cluster identifiers.
 
-    ``free_day`` is 1 on Saturdays, Sundays and nationwide public holidays.
+    ``free_day`` is 1 on Saturdays, Sundays and public holidays in at least 13 cantons.
     One unit of the log variables is a doubling of 1 + snow in cm.
     """
 
@@ -348,7 +348,7 @@ def level_steps(rd: pd.DataFrame) -> pd.DataFrame:
 
 
 def day_types(rd: pd.DataFrame) -> pd.DataFrame:
-    """Accident-day rate for weekdays, weekends and nationwide holidays."""
+    """Accident-day rate for weekdays, weekends and holidays."""
 
     labels = {
         (0, 0): "weekday", (1, 0): "weekend",

@@ -154,4 +154,4 @@ data/, models/            generated locally, not in the repository
 - 2021/22 has no avalanche problems and no danger subdivision in the source; 1 to 7 December 2022 are missing in the archive.
 - 36 of 613 accidents fall on days without a bulletin (mostly May and June) and are not part of the region-day table.
 - 38 % of the snow values come from the nearest station outside the region (`station_source`, `station_dist_km`).
-- Weather is one point per major region. `is_holiday` covers nationwide holidays only.
+- Weather is one point per major region. `is_holiday` marks days that are a public holiday in at least 13 of 26 cantons.
