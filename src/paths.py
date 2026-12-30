@@ -1,4 +1,5 @@
 """Project paths and shared constants."""
+import os
 from pathlib import Path
 
 
@@ -24,6 +25,8 @@ DANGER_MAP = {
     "very_high": 5,
 }
 
-POSTGRES_URL = "postgresql+psycopg2://postgres@localhost:5433/avalanche"
+# Override with the environment variable AVALANCHE_POSTGRES_URL. Keep passwords
+# out of the code: libpq reads PGPASSWORD or the pgpass file by itself.
+POSTGRES_URL = os.environ.get("AVALANCHE_POSTGRES_URL") or "postgresql+psycopg2://postgres@localhost:5433/avalanche"
 SQLITE_PATH = PROCESSED / "avalanche.sqlite"
 SQLITE_URL = f"sqlite:///{SQLITE_PATH}"
