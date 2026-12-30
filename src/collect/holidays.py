@@ -14,6 +14,12 @@ HOLIDAYS_DIR = RAW / "holidays"
 # OpenHolidays API endpoint for retrieving public holidays.
 OPENHOLIDAYS_URL = "https://openholidaysapi.org/PublicHolidays"
 
+# A date counts as a holiday if it is one in at least half of the 26 cantons.
+# Nationwide holidays alone would leave out Good Friday, Easter Monday,
+# St Stephen's Day and Berchtold's Day, when most of the country is off.
+N_CANTONS = 26
+MIN_CANTONS = 13
+
 
 def download_year(year: int, force: bool = False) -> Path:
     """
@@ -73,6 +79,7 @@ def _fallback_swiss_holidays(years: list[int]) -> pd.DataFrame:
                     # Treat fallback holidays as nationwide for simplicity.
                     # Actual holiday coverage may vary by canton.
                     "nationwide": True,
+                    "n_cantons": N_CANTONS,
                     "is_holiday": True,
                 }
             )
@@ -81,16 +88,17 @@ def _fallback_swiss_holidays(years: list[int]) -> pd.DataFrame:
 
 def load_holidays(years: list[int] | None = None, force: bool = False) -> pd.DataFrame:
     """
-    Load, parse and standardize nationwide Swiss public holidays.
+    Load, parse and standardize widely observed Swiss public holidays.
 
     Retrieve holiday data from the OpenHolidays API or local cache,
     normalize date values and expand multi-day holidays into individual
-    daily records. Regional (cantonal) holidays are excluded because they
-    do not apply to the whole country.
+    daily records. Only dates that are a holiday in at least
+    ``MIN_CANTONS`` cantons are kept. A canton counts if the whole canton
+    is covered, not only some of its districts.
 
     :param years: Calendar years to include in the dataset.
     :param force: Ignore the existing cache and download fresh data.
-    :return: DataFrame containing daily nationwide holiday records.
+    :return: DataFrame with one record per holiday date.
     """
 
     # Use the predefined study period if no specific years are provided.
@@ -136,6 +144,12 @@ def load_holidays(years: list[int] | None = None, force: bool = False) -> pd.Dat
                         "type": item.get("type"),
                         # Indicates whether the holiday applies nationwide.
                         "nationwide": item.get("nationwide"),
+                        # Districts have codes such as "AG-LB" and are left out.
+                        "cantons": {
+                            s["shortName"]
+                            for s in item.get("subdivisions") or []
+                            if "-" not in s["shortName"]
+                        },
                     }
                 )
     except Exception:
@@ -146,12 +160,7 @@ def load_holidays(years: list[int] | None = None, force: bool = False) -> pd.Dat
     # Convert the collected holiday records into a DataFrame.
     df = pd.DataFrame(rows)
 
-    # Keep nationwide holidays only. This must happen before duplicate dates
-    # are dropped, otherwise a regional entry could replace a national one.
-    if not df.empty:
-        df = df[df["nationwide"].eq(True)]
-
-    # Use fallback data if the API returns no nationwide holiday records.
+    # Use fallback data if the API returns no holiday records.
     if df.empty:
         return _fallback_swiss_holidays(years)
 
@@ -169,12 +178,18 @@ def load_holidays(years: list[int] | None = None, force: bool = False) -> pd.Dat
                     "date": d,
                     "name": r["name"],
                     "type": r["type"],
-                    "nationwide": r["nationwide"],
-                    "is_holiday": True,
+                    "nationwide": bool(r["nationwide"]),
+                    "cantons": r["cantons"],
                 }
             )
 
-    # Retain one holiday record per calendar date to prevent
-    # duplicate rows when merging with other daily datasets.
-    out = pd.DataFrame(expanded).drop_duplicates(subset=["date"])
-    return out
+    # Combine all entries of a date, since one holiday can be split into
+    # several entries with different cantons. The most common one gives the name.
+    out = pd.DataFrame(expanded)
+    out["n_cantons"] = out["cantons"].map(len).where(~out["nationwide"], N_CANTONS)
+    total = out.groupby("date")["cantons"].agg(lambda sets: len(set().union(*sets)))
+    out = out.sort_values(["date", "n_cantons"], ascending=[True, False], kind="stable")
+    out = out.drop_duplicates(subset=["date"]).drop(columns="cantons")
+    out["n_cantons"] = out["n_cantons"].clip(lower=out["date"].map(total))
+    out = out[out["n_cantons"] >= MIN_CANTONS].reset_index(drop=True)
+    return out.assign(is_holiday=True)

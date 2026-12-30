@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS holidays (
     name         TEXT,
     type         TEXT,
     nationwide   INTEGER,
+    n_cantons    INTEGER,
     is_holiday   INTEGER
 );
 
