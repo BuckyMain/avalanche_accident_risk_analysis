@@ -147,6 +147,7 @@ src/analysis/             integration, EDA, maps, tests, models
 src/db/                   schema and loader for SQLite and PostgreSQL
 notebooks/                analysis in reading order
 data/, models/            generated locally, not in the repository
+AI_LOG.md                 how AI was used in this project
 ```
 
 ## Known limitations
