@@ -6,6 +6,19 @@ ZHAW Data Analytics final project: link **SLF avalanche bulletins**, **IMIS snow
 
 > How does the probability of an avalanche accident differ between forecasted danger levels, regions and weekends vs. weekdays, and do measured snow and weather data improve the prediction of accident days beyond the official avalanche bulletin?
 
+## Main results
+
+Four winters (2021/22 to 2024/25), 83,640 region-days, 545 of them with a recorded accident (0.65 %).
+
+- **Danger level:** the share of accident days rises from 0.06 % (level 1) to 0.46 %, 1.18 % and 1.76 % (level 4).
+- **Weekend:** the odds of an accident day are about 2.4 times those of a weekday at the same danger level.
+- **Region:** northern and central Grisons and Valais have the highest rates.
+- **Snow and weather data:** no clear improvement over the bulletin in the test winter 2024/25
+  (random forest: ROC AUC 0.801 instead of 0.781, 95 % interval of the difference -0.003 to 0.042).
+
+The number of people in the terrain is unknown and only recorded accidents are included, so these are
+associations and not causes.
+
 ## Setup
 
 Requires Python 3.12 (`.python-version`). With [uv](https://docs.astral.sh/uv/):
@@ -34,6 +47,17 @@ python scripts/run_pipeline.py --help     # all options (--skip-download, --no-w
 Raw downloads are cached under `data/raw/`, integrated tables are written to
 `data/processed/` (Parquet + `avalanche.sqlite`) together with
 `integration_log.json`, which documents records lost or gained at each join.
+
+### Notebooks
+
+Run the pipeline first, then open the notebooks in this order (`jupyter notebook`):
+
+| Notebook | Content |
+|----------|---------|
+| `01_collection_integration.ipynb` | Sources, raw data, integration steps, records lost, SQL queries on SQLite |
+| `02_eda.ipynb` | Exploratory analysis, maps, statistical tests |
+| `03_models.ipynb` | Logistic regression and random forest, evaluation on the test winter, k-means |
+| `04_postgresql.ipynb` | Same tables and queries in PostgreSQL (optional, needs a server) |
 
 ### PostgreSQL (optional)
 
@@ -102,3 +126,32 @@ standardizing data from its respective external data source.
 - Spatial processing of geographical coordinates and warning regions.
 - Storage of raw data in CSV, JSON and GeoJSON formats.
 - Storage of processed features in Parquet format.
+
+### Licences
+
+| Source | Licence |
+|--------|---------|
+| Accidents (WSL/SLF via EnviDat, doi 10.16904/envidat.411) | CC BY 4.0 |
+| IMIS stations (WSL/SLF, doi 10.16904/envidat.406) | CC BY 4.0 |
+| Warning regions (EAWS) | CC0 1.0 |
+| Weather (Open-Meteo) | CC BY 4.0 |
+| Public holidays (OpenHolidays API) | ODbL 1.0 |
+| Bulletin archive (SLF, archived by avalanche.report) | not stated at the archive |
+
+## Project structure
+
+```
+scripts/run_pipeline.py   download, integrate and load into the database
+src/collect/              one module per data source
+src/analysis/             integration, EDA, maps, tests, models
+src/db/                   schema and loader for SQLite and PostgreSQL
+notebooks/                analysis in reading order
+data/, models/            generated locally, not in the repository
+```
+
+## Known limitations
+
+- 2021/22 has no avalanche problems and no danger subdivision in the source; 1 to 7 December 2022 are missing in the archive.
+- 36 of 613 accidents fall on days without a bulletin (mostly May and June) and are not part of the region-day table.
+- 38 % of the snow values come from the nearest station outside the region (`station_source`, `station_dist_km`).
+- Weather is one point per major region. `is_holiday` covers nationwide holidays only.
